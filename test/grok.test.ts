@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { z } from "zod";
 import { createBudget, createGrok, type CallRecord } from "../src/index.ts";
 import { fails, fakeXai, says } from "./fake-xai.ts";
@@ -172,4 +172,78 @@ test("needs a price for a model it does not know", async () => {
   await assert.rejects(createGrok({ apiKey: "k", baseUrl: xai.baseUrl, model: "grok-next" }).json(call), { code: "config" });
   await createGrok({ apiKey: "k", baseUrl: xai.baseUrl, model: "grok-next", prices }).json(call);
   assert.equal(xai.received[0]!.body.model, "grok-next");
+});
+
+test("sends to xAI's documented address by default", async () => {
+  const fetching = mock.method(globalThis, "fetch", async () => Response.json({ output: [] }));
+  try {
+    await assert.rejects(createGrok({ apiKey: "k" }).json(call));
+    assert.equal(fetching.mock.calls[0]?.arguments[0], "https://api.grok.com/v1/responses");
+  } finally {
+    fetching.mock.restore();
+  }
+});
+
+test("counts a gateway error as spent, since the work may have been done", async () => {
+  await using xai = await fakeXai(fails(504), says({ city: "Paris" }));
+  const budget = createBudget({ limitUsd: 1 });
+
+  await assert.rejects(createGrok({ apiKey: "k", baseUrl: xai.baseUrl, budget }).json(call), { code: "failed", message: /504/ });
+  assert.equal(xai.received.length, 1);
+  assert.ok(budget.spentUsd > 0);
+});
+
+test("a broken logger or budget store does not lose a paid reply", async () => {
+  await using xai = await fakeXai(says({ city: "Paris" }), fails(504));
+  const logged = mock.method(console, "error", () => {});
+  try {
+    const grok = createGrok({
+      apiKey: "k",
+      baseUrl: xai.baseUrl,
+      budget: { reserve: () => ({ settle: () => Promise.reject(new Error("database down")) }) },
+      onCall: () => {
+        throw new Error("logger down");
+      },
+    });
+    assert.equal((await grok.json(call)).data.city, "Paris");
+    await assert.rejects(grok.json(call), { message: /504/ });
+    assert.equal(logged.mock.callCount(), 4);
+  } finally {
+    logged.mock.restore();
+  }
+});
+
+test("settles the reservation when the reply is not an object", async () => {
+  await using xai = await fakeXai((res) => void res.end("null"));
+  const budget = createBudget({ limitUsd: 1 });
+
+  await assert.rejects(createGrok({ apiKey: "k", baseUrl: xai.baseUrl, budget }).json(call), { code: "failed" });
+  assert.equal(budget.reservedUsd, 0);
+  assert.ok(budget.spentUsd > 0);
+});
+
+test("a null cost falls back to list prices", async () => {
+  await using xai = await fakeXai(says({ city: "Paris" }, { usage: { input_tokens: 1000, output_tokens: 0, cost_in_usd_ticks: null } }));
+  near((await createGrok({ apiKey: "k", baseUrl: xai.baseUrl }).json(call)).costUsd, 0.00125);
+});
+
+test("does not ask again when xAI says the reply failed", async () => {
+  await using xai = await fakeXai(says("", { status: "failed" }));
+  await assert.rejects(createGrok({ apiKey: "k", baseUrl: xai.baseUrl }).json(call), { code: "failed" });
+  assert.equal(xai.received.length, 1);
+});
+
+test("a reply that is not JSON never passes, even with an optional schema", async () => {
+  await using xai = await fakeXai(says("no idea"));
+  const grok = createGrok({ apiKey: "k", baseUrl: xai.baseUrl });
+  await assert.rejects(grok.json({ schema: z.string().optional(), prompt: "?" }), { code: "invalid_output" });
+});
+
+test("removes the key when an error repeats it", async () => {
+  await using xai = await fakeXai(fails(422, `${"x".repeat(290)} Bearer secret-key`));
+  await assert.rejects(createGrok({ apiKey: "secret-key", baseUrl: xai.baseUrl }).json(call), (err: any) => {
+    assert.match(err.message, /422/);
+    assert.doesNotMatch(err.message, /secret/);
+    return true;
+  });
 });

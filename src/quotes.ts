@@ -13,12 +13,28 @@ const SAME_CHARACTER: Readonly<Record<string, string>> = {
   "‘": "'", "’": "'", "“": '"', "”": '"',
   "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "−": "-",
   "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl",
+  "…": "...", "ς": "σ",
   "\u00ad": "", "\u200b": "", "\ufeff": "",
 };
 
-/** Letters of scripts that put spaces between words, and digits: a match may not begin or end inside a run of these. */
-const WORD_CHARACTER = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Hebrew}\p{N}\p{M}]/u;
-const DIGIT = /\p{Nd}/u;
+/** Letters, marks and digits, except in scripts written without spaces, where a word's edges cannot be seen. */
+const WORD = String.raw`(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}])[\p{L}\p{M}\p{N}])+`;
+const DIGIT = String.raw`\p{Nd}`;
+
+/**
+ * One word or number, with everything that belongs to it: "non-refundable", "can't", "1/2", "22:30", "1 000", "-5",
+ * ".5", "<5", "5%". Quoting only part of one of these can change what the source says.
+ */
+const TOKEN = new RegExp(
+  [
+    `(?:[<>≤≥±~≈]?-?[.,]?(?=${DIGIT}))?${WORD}`,
+    `(?:(?:[-'/_]|(?<=${DIGIT})[.,:](?=${DIGIT})|(?<=(?<!${DIGIT})${DIGIT}{1,3}) (?=${DIGIT}{3}(?!${DIGIT})))${WORD})*%?`,
+  ].join(""),
+  "gu",
+);
+
+/** A character with its accents, so that the accents can be put in one standard order. */
+const CHARACTER = /\P{M}\p{M}*|\p{M}+/gu;
 
 interface Folded {
   chars: string[];
@@ -33,11 +49,11 @@ function fold(text: string): Folded {
   const starts: number[] = [];
   const ends: number[] = [];
   let offset = 0;
-  for (const original of text) {
+  for (const [original] of text.matchAll(CHARACTER)) {
     const end = offset + original.length;
     const same = SAME_CHARACTER[original] ?? original;
     // Split to single UTF-16 units so that positions line up with indexOf on the joined string.
-    for (const char of (/\s/.test(same) ? " " : same.normalize("NFD").toLowerCase()).split("")) {
+    for (const char of (/\s/.test(same) ? " " : same.toLowerCase().normalize("NFD")).split("")) {
       if (char === " " && (chars.length === 0 || chars.at(-1) === " ")) continue;
       chars.push(char);
       starts.push(offset);
@@ -53,18 +69,13 @@ function fold(text: string): Folded {
   return { chars, starts, ends };
 }
 
-const isWord = (char: string | undefined): boolean => char !== undefined && WORD_CHARACTER.test(char);
-const isDigit = (char: string | undefined): boolean => char !== undefined && DIGIT.test(char);
-
-/** True when the match would cut a word or a number short: "5 mg" inside "15 mg", "2.5 mg" or "-5 mg". */
-function cutsShort(chars: readonly string[], from: number, to: number): boolean {
-  const [before, first, last, after] = [chars[from - 1], chars[from], chars[to - 1], chars[to]];
-  if ((isWord(before) && isWord(first)) || (isWord(last) && isWord(after))) return true;
-  if (isDigit(first)) {
-    if ((before === "." || before === ",") && isDigit(chars[from - 2])) return true;
-    if (before === "-" && !isWord(chars[from - 2])) return true;
-  }
-  return isDigit(last) && (after === "." || after === ",") && isDigit(chars[to + 1]);
+/** Marks the positions where a cut would split a word or a number. */
+function positionsInsideTokens(text: string, { chars, starts }: Folded): Uint8Array {
+  const inside = new Uint8Array(chars.length + 1);
+  // An em dash separates words, unlike the hyphen it is folded into.
+  const shape = chars.map((char, i) => (char === "-" && text[starts[i] ?? 0] === "—" ? "\n" : char)).join("");
+  for (const token of shape.matchAll(TOKEN)) inside.fill(1, token.index + 1, token.index + token[0].length);
+  return inside;
 }
 
 /**
@@ -74,12 +85,15 @@ function cutsShort(chars: readonly string[], from: number, to: number): boolean 
 export function locateQuote(quote: string, text: string): QuoteLocation | null {
   const needle = fold(quote).chars;
   if (needle.length < MIN_QUOTE_LENGTH) return null;
-  const { chars, starts, ends } = fold(text);
+  const folded = fold(text);
+  const { chars, starts, ends } = folded;
   const haystack = chars.join("");
   const wanted = needle.join("");
+  let inside: Uint8Array | undefined;
   for (let at = haystack.indexOf(wanted); at >= 0; at = haystack.indexOf(wanted, at + 1)) {
     const to = at + needle.length;
-    if (cutsShort(chars, at, to)) continue;
+    inside ??= positionsInsideTokens(text, folded);
+    if (inside[at] || inside[to]) continue;
     const start = starts[at] ?? 0;
     return { start, end: ends[to - 1] ?? text.length, line: text.slice(0, start).split(/\r\n|\r|\n/).length };
   }

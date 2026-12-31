@@ -96,19 +96,28 @@ function recordOf(reply: GrokReply, request: Request): CallRecord {
     // xAI's docs show reasoning inside output_tokens in one place and outside it in another. The total has it either way.
     outputTokens: Math.max(usage?.output_tokens ?? 0, (usage?.total_tokens ?? 0) - inputTokens),
   };
-  if (usage?.cost_in_usd_ticks !== undefined) {
+  if (typeof usage?.cost_in_usd_ticks === "number") {
     return { model, ...tokens, costUsd: usage.cost_in_usd_ticks / TICKS_PER_USD, isEstimate: false };
   }
   if (usage?.input_tokens === undefined) return { model, ...tokens, costUsd: estimateUsd, isEstimate: true };
   return { model, ...tokens, costUsd: costUsd(price, tokens), isEstimate: false };
 }
 
-function describeIssues(raw: unknown, error: z.ZodError): string {
-  if (raw === undefined) return "the reply was not JSON";
+function describeIssues(raw: unknown, error: z.ZodError | undefined): string {
+  if (raw === undefined || !error) return "the reply was not JSON";
   return error.issues
     .slice(0, MAX_ISSUES_REPORTED)
     .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
     .join("; ");
+}
+
+/** The reply is already paid for, so a broken logger or budget store is reported instead of losing it. */
+async function runHook(name: string, hook: () => unknown): Promise<void> {
+  try {
+    await hook();
+  } catch (err) {
+    console.error(`[grok-guard] ${name} failed`, err);
+  }
 }
 
 export function createGrok(options: GrokOptions): Grok {
@@ -146,15 +155,16 @@ export function createGrok(options: GrokOptions): Grok {
       reply = await post({ url, apiKey: options.apiKey ?? "", body, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal });
     } catch (err) {
       const mayBeBilled = err instanceof LostReplyError;
-      await reservation?.settle(mayBeBilled ? estimateUsd : 0);
+      await runHook("settle", () => reservation?.settle(mayBeBilled ? estimateUsd : 0));
       if (mayBeBilled) {
-        options.onCall?.({ model, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: estimateUsd, isEstimate: true });
+        const record = { model, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costUsd: estimateUsd, isEstimate: true };
+        await runHook("onCall", () => options.onCall?.(record));
       }
       throw err;
     }
     const record = recordOf(reply, request);
-    await reservation?.settle(record.costUsd);
-    options.onCall?.(record);
+    await runHook("settle", () => reservation?.settle(record.costUsd));
+    await runHook("onCall", () => options.onCall?.(record));
     return { reply, record };
   }
 
@@ -166,9 +176,10 @@ export function createGrok(options: GrokOptions): Grok {
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         const { reply, record } = await send(buildRequest(call, feedback), call.signal);
         calls.push(record);
+        if (reply.status === "failed") throw new GrokError("failed", "xAI could not produce a reply.");
         const raw = parseJsonReply(textOf(reply));
         const parsed = await call.schema.safeParseAsync(raw);
-        if (parsed.success) return { data: parsed.data, costUsd: calls.reduce((sum, c) => sum + c.costUsd, 0), calls };
+        if (raw !== undefined && parsed.success) return { data: parsed.data, costUsd: calls.reduce((sum, c) => sum + c.costUsd, 0), calls };
         // Asking again would be cut off at the same place.
         if (reply.status === "incomplete") {
           throw new GrokError("truncated", "The reply was cut off before it was complete. Raise maxOutputTokens or ask for less.");

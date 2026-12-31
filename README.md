@@ -71,22 +71,22 @@ result.missingQuotes; // quotes that are not in the source Grok named
 result.isGrounded;    // an answer, at least one quote, and none missing
 ```
 
-`locateQuote(quote, text)` does the check on its own and works with any model. Case, spacing, curly quotes, dashes and ligatures may differ. Words and numbers may not: "5 mg" does not match "15 mg", "2.5 mg" or "-5 mg".
+`locateQuote(quote, text)` does the check on its own and works with any model. Case, spacing, curly quotes, dashes and ligatures may differ. Words and numbers may not, and a quote can't start or end in the middle of one: "5 mg per day" is not found in "15 mg per day" or "2.5 mg per day", nor "refundable deposit" in "non-refundable deposit".
 
 ## What it does not promise
 
 - **A found quote is not a proven answer.** The check shows that the passage exists. It does not show that the answer follows from it, or that nothing important sits next to it.
 - **The limit can be passed by the calls already running.** Each reservation covers the prompt, `maxOutputTokens` and an allowance for reasoning, and all three use estimates. xAI has no setting that caps reasoning, so a call that thinks for unusually long can cost more than was reserved. Once that is settled, new calls stop. For a hard stop, also limit the credits on your xAI account.
-- **`createBudget` lives in one process.** To share a limit between servers, or keep it through a restart, implement the two-method `Budget` interface over your database.
+- **`createBudget` lives in one process.** To share a limit between servers, or keep it through a restart, implement the two-method `Budget` interface over your database. If `settle` or `onCall` throws, the error goes to `console.error` and you still get the reply.
 
 ## How money is counted
 
 | What happens | What is counted |
 |---|---|
 | xAI replies | The cost xAI reports, or list price if it reports none |
-| xAI is busy (429 or 5xx) | Nothing. Tried up to three times |
+| xAI turns the request away (429 or 503) | Nothing. Tried up to three times |
 | xAI can't be reached | Nothing. Tried up to three times |
-| Timeout, cancelled or dropped after sending | The full reservation, since xAI may still bill it. Not sent again |
+| Timeout, cancelled, dropped after sending, or another 5xx | The full reservation, since xAI may still bill it. Not sent again |
 
 List prices for `grok-4.3` (the default) and `grok-4.7` are built in, including the higher rate from 200,000 prompt tokens. Use the `prices` option for other models. `onCall` receives a record of every billed request, for logging.
 

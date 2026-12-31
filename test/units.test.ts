@@ -43,10 +43,34 @@ for (const [why, quote, text] of [
   ["the start of a decimal", "take up to 2", "take up to 2.5 mg"],
   ["a lost minus sign", "5 degrees C", "Store at -5 degrees C"],
   ["the start of a longer word", "the patient is well", "the patient is wellington"],
+  ["part of a hyphenated word", "refundable deposit of 500", "A non-refundable deposit of 500 is due."],
+  ["the start of a contraction", "The tenant can", "The tenant can't keep a cat."],
+  ["the start of a contraction with a curly apostrophe", "The tenant can", "The tenant can’t keep a cat."],
+  ["a decimal without its point", "5 mg per day", "Take .5 mg per day"],
+  ["part of a fraction", "2 tablet daily", "Take 1/2 tablet daily"],
+  ["the end of a spaced number", "000 euros in total", "Pay 1 000 euros in total"],
+  ["the start of a spaced number", "The total is 1", "The total is 1 000 euros"],
+  ["part of a time", "Quiet hours start at 22", "Quiet hours start at 22:30."],
+  ["the end of a range", "15 mg per day", "Take 10–15 mg per day"],
+  ["a number without its comparison sign", "5 mg per day", "Take <5 mg per day"],
+  ["a decimal cut after its point", "take up to 2.", "take up to 2.5 mg"],
+  ["part of a Korean word", "가능합니다 환불", "불가능합니다 환불"],
+  ["part of a Hindi word", "मान्य है यह", "अमान्य है यह"],
   ["joined passages", "Adults take ... per day", TEXT],
   ["a quote too short to prove anything", "15 mg", TEXT],
 ] as const) {
   test(`does not accept ${why}`, () => assert.equal(locateQuote(quote, text), null));
+}
+
+for (const [why, quote, text] of [
+  ["next to an unspaced em dash", "rent is due on Monday", "Remember—rent is due on Monday—always."],
+  ["in capitals with a final sigma", "ΟΔΟΣ ΑΘΗΝΩΝ", "οδος αθηνων"],
+  ["with an ellipsis character", "wait... then go", "Wait… then go"],
+  ["with accents typed in another order", "Vie\u0302\u0323t Nam dong", "Vi\u1ec7t Nam dong"],
+  ["after a year", "500 people attended", "In 2024 500 people attended"],
+  ["inside quotation marks", "Pets are allowed", "It says 'Pets are allowed'."],
+] as const) {
+  test(`finds a quote ${why}`, () => assert.ok(locateQuote(quote, text)));
 }
 
 test("skips a cut-off match and finds the real one after it", () => {

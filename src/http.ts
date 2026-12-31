@@ -9,7 +9,7 @@ export interface GrokReply {
     output_tokens?: number;
     total_tokens?: number;
     input_tokens_details?: { cached_tokens?: number };
-    cost_in_usd_ticks?: number;
+    cost_in_usd_ticks?: number | null;
   };
 }
 
@@ -30,7 +30,22 @@ const FIRST_RETRY_WAIT_MS = 500;
 const MAX_ERROR_DETAIL = 300;
 
 /** The connection was never made, so nothing was sent or billed. */
-const NEVER_CONNECTED = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
+const NEVER_CONNECTED = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "CERT_HAS_EXPIRED",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+/** xAI turned the request away before doing any work, so it is safe to send again. */
+const TURNED_AWAY = new Set([429, 503]);
 
 function abortedError(): GrokError {
   return new GrokError("aborted", "The call was cancelled.");
@@ -62,14 +77,16 @@ function assertSendableKey(key: string): void {
   if (!/^[\x21-\x7e]+$/.test(key)) throw new GrokError("auth", "The xAI API key has a space or an unexpected character in it.");
 }
 
-async function httpError(response: Response): Promise<GrokError> {
-  const detail = (await response.text().catch(() => "")).slice(0, MAX_ERROR_DETAIL);
+async function httpError(response: Response, key: string): Promise<GrokError> {
+  const detail = (await response.text().catch(() => "")).replaceAll(key, "[key]").slice(0, MAX_ERROR_DETAIL);
   const { status } = response;
   // xAI answers a wrong key with a 400.
   if (status === 401 || status === 403 || (status === 400 && /api key/i.test(detail))) {
     return new GrokError("auth", "xAI refused the request. Check the API key, and that the account has credits.");
   }
-  return new GrokError("failed", `xAI returned ${status}: ${detail}`);
+  const message = `xAI returned ${status}: ${detail}`;
+  // Any other server error can come after the work was done.
+  return status >= 500 && !TURNED_AWAY.has(status) ? new LostReplyError("failed", message) : new GrokError("failed", message);
 }
 
 function connectionError(err: unknown, callerSignal?: AbortSignal): LostReplyError {
@@ -103,10 +120,13 @@ export async function post(options: PostOptions): Promise<GrokReply> {
         body,
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
-      if (response.ok) return (await response.json()) as GrokReply;
-      const isBusy = response.status === 429 || response.status >= 500;
-      const error = await httpError(response);
-      if (!isBusy || attempt >= MAX_RETRIES) throw error;
+      if (response.ok) {
+        const reply: unknown = await response.json();
+        if (typeof reply !== "object" || reply === null) throw new LostReplyError("failed", "xAI sent a reply that could not be read.");
+        return reply;
+      }
+      const error = await httpError(response, key);
+      if (!TURNED_AWAY.has(response.status) || attempt >= MAX_RETRIES) throw error;
       retryAfter = response.headers.get("retry-after");
     } catch (err) {
       if (err instanceof GrokError) throw err;
