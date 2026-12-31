@@ -1,0 +1,50 @@
+{
+  "name": "grok-guard",
+  "version": "0.1.0",
+  "description": "Typed Grok replies, quotes checked against your sources, and a spending limit that is checked before each call.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Youcef Abada",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/youcefabada11-design/grok-guard.git"
+  },
+  "keywords": [
+    "grok",
+    "xai",
+    "llm",
+    "structured-output",
+    "zod",
+    "citations",
+    "budget"
+  ],
+  "engines": {
+    "node": ">=20.3"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "grok-guard": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --test --experimental-test-coverage --test-coverage-include=src/**/*.ts --test-coverage-lines=90 --test-coverage-branches=80 \"test/*.test.ts\"",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+  },
+  "peerDependencies": {
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2",
+    "zod": "^4.6.7"
+  }
+}
